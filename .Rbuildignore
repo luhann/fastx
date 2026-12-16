@@ -7,3 +7,5 @@
 ^LICENSE\.md$
 ^logo$
 ^\.jj$
+^air\.toml$
+^jarl\.toml$

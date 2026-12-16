@@ -1,0 +1,10 @@
+[lint]
+default-exclude = true
+check-roxygen = true
+# tools/ is rextendr scaffolding, overwritten by rextendr::update_scaffold()
+exclude = ["tools/"]
+# The assignment rule is off by default
+extend-select = ["assignment"]
+
+[lint.assignment]
+operator = "="
