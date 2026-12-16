@@ -90,7 +90,7 @@ pub fn contig_stats(
     min_len: usize,
     phred_offset: u8,
 ) -> Result<Vec<ContigStats>, String> {
-    let mut fastx_file = match open_fastx(path) {
+    let fastx_file = match open_fastx(path) {
         Ok(Some(r)) => r,
         Ok(None) => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {}", path.display(), e)),
@@ -99,13 +99,11 @@ pub fn contig_stats(
     let mut contigs: Vec<ContigStats> = Vec::new();
     let err_lut = build_err_lut(phred_offset);
 
-    while let Some(record) = fastx_file.next() {
-        let seqrec = record.map_err(|e| format!("{}: {}", path.display(), e))?;
-
+    fastx_file.for_each_record(path, |seqrec| {
         let seq = seqrec.seq();
 
         if seq.len() < min_len || seq.is_empty() {
-            continue;
+            return Ok(());
         }
 
         let len_f = seq.len() as f64;
@@ -156,14 +154,15 @@ pub fn contig_stats(
             gc_pct,
             n_cnt: base_stats.ambiguous,
             n_pct,
-        })
-    }
+        });
+        Ok(())
+    })?;
 
     Ok(contigs)
 }
 
 pub fn analyse_file(path: &Path, min_len: usize, phred_offset: u8) -> Result<FileStats, String> {
-    let mut fastx_file = match open_fastx(path) {
+    let fastx_file = match open_fastx(path) {
         Ok(Some(r)) => r,
         Ok(None) => {
             return Ok(FileStats {
@@ -176,7 +175,6 @@ pub fn analyse_file(path: &Path, min_len: usize, phred_offset: u8) -> Result<Fil
 
     let mut num_bases: u64 = 0;
     let mut lengths: Vec<u64> = vec![];
-    let mut raw_fmt: Option<Format> = None;
     let mut n_cnt: u64 = 0;
     let mut gc_cnt: u64 = 0;
     let mut qual_stats = QualStats {
@@ -184,13 +182,10 @@ pub fn analyse_file(path: &Path, min_len: usize, phred_offset: u8) -> Result<Fil
     };
     let err_lut = build_err_lut(phred_offset);
 
-    while let Some(record) = fastx_file.next() {
-        let seqrec = record.map_err(|e| format!("{}: {}", path.display(), e))?;
-        raw_fmt.get_or_insert(seqrec.format());
-
+    let raw_fmt = fastx_file.for_each_record(path, |seqrec| {
         let seq = seqrec.seq();
         if seq.len() < min_len || seq.is_empty() {
-            continue;
+            return Ok(());
         }
 
         if let Some(qual) = seqrec.qual() {
@@ -214,9 +209,10 @@ pub fn analyse_file(path: &Path, min_len: usize, phred_offset: u8) -> Result<Fil
         gc_cnt += base_stats.gc;
         num_bases += seq.len() as u64;
         lengths.push(seq.len() as u64);
-    }
+        Ok(())
+    })?;
 
-    let format = raw_fmt.map(|f| match f {
+    let format = Some(match raw_fmt {
         Format::Fasta => "FASTA".to_string(),
         Format::Fastq => "FASTQ".to_string(),
     });
@@ -243,7 +239,7 @@ pub fn analyse_file(path: &Path, min_len: usize, phred_offset: u8) -> Result<Fil
     let (n50, l50) = calc_nx(&lengths, num_bases, 0.5).unzip();
     let (n90, l90) = calc_nx(&lengths, num_bases, 0.9).unzip();
 
-    let (mean_q, q20_pct, q30_pct) = if raw_fmt == Some(Format::Fastq) {
+    let (mean_q, q20_pct, q30_pct) = if raw_fmt == Format::Fastq {
         (
             Some(-10.0 * (qual_stats.err_sum / (num_bases as f64)).log10()),
             Some(100.0 * qual_stats.q20 as f64 / num_bases as f64),

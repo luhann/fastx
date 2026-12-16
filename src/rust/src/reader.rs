@@ -2,59 +2,121 @@
 
 use std::{
     fs::File,
-    io::{self, BufReader, Cursor, Read},
+    io::{self, BufReader, Cursor, Read, Seek},
     path::Path,
 };
 
-use bzip2::read::MultiBzDecoder;
+use bzip2::bufread::MultiBzDecoder;
+use flate2::bufread::MultiGzDecoder;
 use lzma_rust2::XzReader;
 use needletail::{
-    errors::{ParseError, ParseErrorKind},
-    parse_fastx_reader, FastxReader,
+    errors::ParseError,
+    parser::{FastaReader, FastqReader, FastxReader, Format, SequenceRecord},
 };
 
+const GZ_MAGIC: &[u8] = &[0x1F, 0x8B];
 const BZIP2_MAGIC: &[u8] = b"BZh";
 const XZ_MAGIC: &[u8] = &[0xFD, b'7', b'z', b'X', b'Z', 0x00];
 const ZSTD_MAGIC: &[u8] = &[0x28, 0xB5, 0x2F, 0xFD];
 
-/// Read buffer for the compressed side of the xz decoder, which reads its
-/// input unbuffered.
-const XZ_INPUT_BUFFER: usize = 64 * 1024;
+/// Read buffer for the compressed side of gzip, bzip2, and xz decoders.
+const DECODER_INPUT_BUFFER: usize = 64 * 1024;
+/// Uncompressed record buffer for needletail's FASTA/FASTQ parsers.
+const PARSER_BUFFER: usize = 256 * 1024;
 
-pub type Reader = Box<dyn FastxReader>;
+type BoxRead = Box<dyn Read + Send>;
+
+pub enum Reader {
+    Fasta(FastaReader<BoxRead>),
+    Fastq(FastqReader<BoxRead>),
+}
+
+impl Reader {
+    /// Streams all records with static dispatch to `FastaReader` or `FastqReader`,
+    /// allowing `next()` and format-specific branches to inline cleanly.
+    pub fn for_each_record(
+        self,
+        path: &Path,
+        mut f: impl FnMut(SequenceRecord<'_>) -> Result<(), String>,
+    ) -> Result<Format, String> {
+        match self {
+            Self::Fasta(mut r) => {
+                while let Some(rec) = r.next() {
+                    let seqrec = rec.map_err(|e| format!("{}: {}", path.display(), e))?;
+                    f(seqrec)?;
+                }
+                Ok(Format::Fasta)
+            }
+            Self::Fastq(mut r) => {
+                while let Some(rec) = r.next() {
+                    let seqrec = rec.map_err(|e| format!("{}: {}", path.display(), e))?;
+                    f(seqrec)?;
+                }
+                Ok(Format::Fastq)
+            }
+        }
+    }
+}
 
 pub fn open_fastx(path: &Path) -> Result<Option<Reader>, String> {
     let mut file = File::open(path).map_err(io_message)?;
     let mut magic = [0u8; 6];
     let n = read_up_to(&mut file, &mut magic).map_err(io_message)?;
+    if n < 2 {
+        return Ok(None);
+    }
     let head = &magic[..n];
-    // Put the sniffed bytes back in front of the rest of the file.
-    let raw = Cursor::new(head.to_vec()).chain(file);
 
-    if head.starts_with(XZ_MAGIC) {
-        let input = BufReader::with_capacity(XZ_INPUT_BUFFER, raw);
-        decompressed(XzReader::new(input, true))
+    if head.starts_with(ZSTD_MAGIC) {
+        return Err(
+            "zstd-compressed files are not supported; decompress the file first.".to_string(),
+        );
+    }
+
+    if head.starts_with(GZ_MAGIC) {
+        let input = BufReader::with_capacity(DECODER_INPUT_BUFFER, rewind_or_chain(file, head));
+        from_stream(Box::new(MultiGzDecoder::new(input)))
     } else if head.starts_with(BZIP2_MAGIC) {
-        decompressed(MultiBzDecoder::new(raw))
-    } else if head.starts_with(ZSTD_MAGIC) {
-        Err("zstd-compressed files are not supported; decompress the file first.".to_string())
+        let input = BufReader::with_capacity(DECODER_INPUT_BUFFER, rewind_or_chain(file, head));
+        from_stream(Box::new(MultiBzDecoder::new(input)))
+    } else if head.starts_with(XZ_MAGIC) {
+        let input = BufReader::with_capacity(DECODER_INPUT_BUFFER, rewind_or_chain(file, head));
+        from_stream(Box::new(XzReader::new(input, true)))
     } else {
-        // Plain text or gzip, which needletail detects itself.
-        parse(raw)
+        let first_byte = head[0];
+        from_first_byte(rewind_or_chain(file, head), first_byte)
     }
 }
 
-fn decompressed<R: Read + Send + 'static>(mut decoder: R) -> Result<Option<Reader>, String> {
-    let mut first = [0u8; 2];
-    let n = read_up_to(&mut decoder, &mut first).map_err(io_message)?;
-    parse(Cursor::new(first[..n].to_vec()).chain(decoder))
+fn rewind_or_chain(mut file: File, head: &[u8]) -> BoxRead {
+    if file.rewind().is_ok() {
+        Box::new(file)
+    } else {
+        Box::new(Cursor::new(head.to_vec()).chain(file))
+    }
 }
 
-fn parse<R: Read + Send + 'static>(input: R) -> Result<Option<Reader>, String> {
-    match parse_fastx_reader(input) {
-        Ok(reader) => Ok(Some(reader)),
-        Err(e) if e.kind == ParseErrorKind::EmptyFile => Ok(None),
-        Err(e) => Err(e.to_string()),
+fn from_stream(mut stream: BoxRead) -> Result<Option<Reader>, String> {
+    let mut first = [0u8; 2];
+    let n = read_up_to(&mut stream, &mut first).map_err(io_message)?;
+    if n < 2 {
+        return Ok(None);
+    }
+    let first_byte = first[0];
+    from_first_byte(Box::new(Cursor::new(first).chain(stream)), first_byte)
+}
+
+fn from_first_byte(stream: BoxRead, first_byte: u8) -> Result<Option<Reader>, String> {
+    match first_byte {
+        b'>' => Ok(Some(Reader::Fasta(FastaReader::with_capacity(
+            stream,
+            PARSER_BUFFER,
+        )))),
+        b'@' => Ok(Some(Reader::Fastq(FastqReader::with_capacity(
+            stream,
+            PARSER_BUFFER,
+        )))),
+        other => Err(ParseError::new_unknown_format(other).to_string()),
     }
 }
 
@@ -82,7 +144,11 @@ mod tests {
     use crate::stats::analyse_file;
     use std::path::PathBuf;
 
-    // Output of `xz -c </dev/null` and `bzip2 -c </dev/null`.
+    // Output of `gzip -n -c </dev/null`, `xz -c </dev/null`, and `bzip2 -c </dev/null`.
+    const EMPTY_GZ: &[u8] = &[
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
     const EMPTY_XZ: &[u8] = &[
         0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46, 0x00, 0x00, 0x00,
         0x00, 0x1c, 0xdf, 0x44, 0x21, 0x1f, 0xb6, 0xf3, 0x7d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04,
@@ -107,7 +173,11 @@ mod tests {
 
     #[test]
     fn empty_compressed_streams_are_empty_files() {
-        for (name, bytes) in [("empty.xz", EMPTY_XZ), ("empty.bz2", EMPTY_BZ2)] {
+        for (name, bytes) in [
+            ("empty.gz", EMPTY_GZ),
+            ("empty.xz", EMPTY_XZ),
+            ("empty.bz2", EMPTY_BZ2),
+        ] {
             let path = temp_file(name, bytes);
             assert!(matches!(open_fastx(&path), Ok(None)), "{name}");
             std::fs::remove_file(path).unwrap();
@@ -129,7 +199,7 @@ mod tests {
 
     #[test]
     fn truncated_and_corrupt_archives_are_errors() {
-        for name in ["sample.fastq.bz2", "sample.fastq.xz"] {
+        for name in ["sample.fastq.gz", "sample.fastq.bz2", "sample.fastq.xz"] {
             let bytes = std::fs::read(fixture(name)).unwrap();
 
             // Cut inside the first of the two streams.

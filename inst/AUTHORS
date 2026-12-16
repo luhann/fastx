@@ -3,13 +3,6 @@ The binary compiled from the source code of this package contains the following 
 
 -------------------------------------------------------------
 
-Name:        adler2
-Repository:  https://github.com/oyvindln/adler2
-Authors:     Jonas Schievink, oyvindln
-License:     0BSD OR MIT OR Apache-2.0
-
--------------------------------------------------------------
-
 Name:        block-buffer
 Repository:  https://github.com/RustCrypto/utils
 Authors:     RustCrypto Developers
@@ -55,13 +48,6 @@ License:     Apache-2.0 OR MIT
 Name:        cpufeatures
 Repository:  https://github.com/RustCrypto/utils
 Authors:     RustCrypto Developers
-License:     MIT OR Apache-2.0
-
--------------------------------------------------------------
-
-Name:        crc32fast
-Repository:  https://github.com/srijs/rust-crc32fast
-Authors:     Sam Rijs, Alex Crichton
 License:     MIT OR Apache-2.0
 
 -------------------------------------------------------------
@@ -178,13 +164,6 @@ License:     Unlicense OR MIT
 
 -------------------------------------------------------------
 
-Name:        miniz_oxide
-Repository:  https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
-Authors:     Frommi, oyvindln, Rich Geldreich richgel99@gmail.com
-License:     MIT OR Zlib OR Apache-2.0
-
--------------------------------------------------------------
-
 Name:        needletail
 Repository:  https://github.com/onecodex/needletail
 Authors:     Roderick Bovee, Vincent Prouillet
@@ -245,13 +224,6 @@ Name:        sha2
 Repository:  https://github.com/RustCrypto/hashes
 Authors:     RustCrypto Developers
 License:     MIT OR Apache-2.0
-
--------------------------------------------------------------
-
-Name:        simd-adler32
-Repository:  https://github.com/mcountryman/simd-adler32
-Authors:     Marvin Countryman
-License:     MIT
 
 -------------------------------------------------------------
 

@@ -23,7 +23,7 @@ pub fn calc_nx(sorted_desc: &[u64], total_bp: u64, pct: f64) -> Option<(u64, u64
 }
 
 pub fn nx_curve(path: &Path, steps: &[f64], min_len: usize) -> Result<Vec<NxPoint>, String> {
-    let mut fastx_file = match open_fastx(path) {
+    let fastx_file = match open_fastx(path) {
         Ok(Some(r)) => r,
         Ok(None) => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {}", path.display(), e)),
@@ -32,17 +32,16 @@ pub fn nx_curve(path: &Path, steps: &[f64], min_len: usize) -> Result<Vec<NxPoin
     let mut num_bases: u64 = 0;
     let mut lengths: Vec<u64> = vec![];
 
-    while let Some(record) = fastx_file.next() {
-        let seqrec = record.map_err(|e| format!("{}: {}", path.display(), e))?;
-
+    fastx_file.for_each_record(path, |seqrec| {
         let seq = seqrec.seq();
         if seq.len() < min_len || seq.is_empty() {
-            continue;
+            return Ok(());
         }
 
         num_bases += seq.len() as u64;
-        lengths.push(seq.len() as u64)
-    }
+        lengths.push(seq.len() as u64);
+        Ok(())
+    })?;
 
     if lengths.is_empty() {
         return Ok(Vec::new());
