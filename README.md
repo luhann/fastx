@@ -3,7 +3,7 @@
 `fastx` is an R package for calculating FASTA/FASTQ summary statistics computed in a single streaming pass by a 'Rust' backend
 built on the [needletail](https://docs.rs/needletail/latest/needletail/) parser. `fastx` aims to calculate the summary statistics
 as fast as possible, using as little memory as possible. On a single thread of an AMD Ryzen 9 5950X,
-`fastx_stats()` summarises 1 million 150 bp reads (a 317 MB FASTQ) in about 1 s, or 1.6 s gzip-compressed,
+`fastx_stats()` summarises 1 million 150 bp reads (a 317 MB FASTQ) in about 0.6s, or 1.1s gzip-compressed,
 using about 8 MB of memory.
 
 Summary statistics include per-file sequence counts, length distributions, assembly contiguity metrics (N50, L50, N90, L90, auN),

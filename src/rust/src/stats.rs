@@ -65,11 +65,117 @@ fn build_err_lut(phred_offset: u8) -> [f64; 256] {
     err_lut
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-struct QualStats {
-    q20: u64,
-    q30: u64,
-    err_sum: f64,
+/// 4-way byte histogram for file-wide FASTQ quality counts.
+/// Splitting into 4 lanes avoids CPU store-to-load stalls on runs like "IIIIIIII".
+struct QualHistogram {
+    lanes: [[u64; 256]; 4],
+}
+
+impl Default for QualHistogram {
+    fn default() -> Self {
+        Self {
+            lanes: [[0u64; 256]; 4],
+        }
+    }
+}
+
+impl QualHistogram {
+    #[inline]
+    fn add(&mut self, qual: &[u8]) {
+        let mut chunks = qual.chunks_exact(4);
+        for c in &mut chunks {
+            self.lanes[0][c[0] as usize] += 1;
+            self.lanes[1][c[1] as usize] += 1;
+            self.lanes[2][c[2] as usize] += 1;
+            self.lanes[3][c[3] as usize] += 1;
+        }
+        for &b in chunks.remainder() {
+            self.lanes[0][b as usize] += 1;
+        }
+    }
+
+    fn summarize(
+        &self,
+        path: &Path,
+        phred_offset: u8,
+        num_bases: u64,
+    ) -> Result<(f64, f64, f64), String> {
+        let mut counts = [0u64; 256];
+        for b in 0..256 {
+            counts[b] = self.lanes[0][b] + self.lanes[1][b] + self.lanes[2][b] + self.lanes[3][b];
+        }
+
+        let offset = usize::from(phred_offset);
+        if let Some(bad) = (0..offset).find(|&b| counts[b] > 0) {
+            return Err(format!(
+                "{}: quality byte {} is below phred_offset {}",
+                path.display(),
+                bad,
+                phred_offset
+            ));
+        }
+
+        let q20: u64 = counts.get(offset + 20..).map_or(0, |s| s.iter().sum());
+        let q30: u64 = counts.get(offset + 30..).map_or(0, |s| s.iter().sum());
+        let err_lut = build_err_lut(phred_offset);
+        let err_sum: f64 = (offset..256).map(|b| counts[b] as f64 * err_lut[b]).sum();
+
+        let bases_f = num_bases as f64;
+        Ok((
+            -10.0 * (err_sum / bases_f).log10(),
+            100.0 * q20 as f64 / bases_f,
+            100.0 * q30 as f64 / bases_f,
+        ))
+    }
+}
+
+/// Per-record quality scoring for `contig_stats` (validates upfront so loops vectorize/unroll).
+fn score_record_qual(
+    qual: &[u8],
+    phred_offset: u8,
+    err_lut: &[f64; 256],
+    path: &Path,
+) -> Result<(f64, f64, f64), String> {
+    if let Some(&bad) = qual.iter().find(|&&b| b < phred_offset) {
+        return Err(format!(
+            "{}: quality byte {} is below phred_offset {}",
+            path.display(),
+            bad,
+            phred_offset
+        ));
+    }
+
+    let (mut q20, mut q30) = (0u64, 0u64);
+    for chunk in qual.chunks(255) {
+        let (mut c20, mut c30) = (0u8, 0u8);
+        for &b in chunk {
+            let q = b - phred_offset; // safe: already checked every b >= phred_offset
+            c20 += u8::from(q >= 20);
+            c30 += u8::from(q >= 30);
+        }
+        q20 += u64::from(c20);
+        q30 += u64::from(c30);
+    }
+
+    let mut chunks = qual.chunks_exact(4);
+    let (mut e0, mut e1, mut e2, mut e3) = (0.0, 0.0, 0.0, 0.0);
+    for c in &mut chunks {
+        e0 += err_lut[c[0] as usize];
+        e1 += err_lut[c[1] as usize];
+        e2 += err_lut[c[2] as usize];
+        e3 += err_lut[c[3] as usize];
+    }
+    for &b in chunks.remainder() {
+        e0 += err_lut[b as usize];
+    }
+
+    let len_f = qual.len() as f64;
+    let err_sum = (e0 + e1) + (e2 + e3);
+    Ok((
+        -10.0 * (err_sum / len_f).log10(),
+        100.0 * q20 as f64 / len_f,
+        100.0 * q30 as f64 / len_f,
+    ))
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -121,25 +227,8 @@ pub fn contig_stats(
         let gc_pct = 100.0 * base_stats.gc as f64 / len_f;
 
         let (mean_q, q20_pct, q30_pct) = if let Some(qual) = seqrec.qual() {
-            let mut qual_stats = QualStats::default();
-            for &b in qual {
-                let q = b.checked_sub(phred_offset).ok_or_else(|| {
-                    format!(
-                        "{}: quality byte {} is below phred_offset {}",
-                        path.display(),
-                        b,
-                        phred_offset
-                    )
-                })?;
-                qual_stats.q20 += u64::from(q >= 20);
-                qual_stats.q30 += u64::from(q >= 30);
-                qual_stats.err_sum += err_lut[b as usize];
-            }
-            (
-                Some(-10.0 * (qual_stats.err_sum / len_f).log10()),
-                Some(100.0 * qual_stats.q20 as f64 / len_f),
-                Some(100.0 * qual_stats.q30 as f64 / len_f),
-            )
+            let (mq, q20, q30) = score_record_qual(qual, phred_offset, &err_lut, path)?;
+            (Some(mq), Some(q20), Some(q30))
         } else {
             (None, None, None)
         };
@@ -177,10 +266,7 @@ pub fn analyse_file(path: &Path, min_len: usize, phred_offset: u8) -> Result<Fil
     let mut lengths: Vec<u64> = vec![];
     let mut n_cnt: u64 = 0;
     let mut gc_cnt: u64 = 0;
-    let mut qual_stats = QualStats {
-        ..Default::default()
-    };
-    let err_lut = build_err_lut(phred_offset);
+    let mut qual_hist = QualHistogram::default();
 
     let raw_fmt = fastx_file.for_each_record(path, |seqrec| {
         let seq = seqrec.seq();
@@ -189,19 +275,7 @@ pub fn analyse_file(path: &Path, min_len: usize, phred_offset: u8) -> Result<Fil
         }
 
         if let Some(qual) = seqrec.qual() {
-            for &b in qual {
-                let q = b.checked_sub(phred_offset).ok_or_else(|| {
-                    format!(
-                        "{}: quality byte {} is below phred_offset {}",
-                        path.display(),
-                        b,
-                        phred_offset
-                    )
-                })?;
-                qual_stats.q20 += u64::from(q >= 20);
-                qual_stats.q30 += u64::from(q >= 30);
-                qual_stats.err_sum += err_lut[b as usize];
-            }
+            qual_hist.add(qual);
         }
         let base_stats = count_bases(&seq);
 
@@ -240,11 +314,8 @@ pub fn analyse_file(path: &Path, min_len: usize, phred_offset: u8) -> Result<Fil
     let (n90, l90) = calc_nx(&lengths, num_bases, 0.9).unzip();
 
     let (mean_q, q20_pct, q30_pct) = if raw_fmt == Format::Fastq {
-        (
-            Some(-10.0 * (qual_stats.err_sum / (num_bases as f64)).log10()),
-            Some(100.0 * qual_stats.q20 as f64 / num_bases as f64),
-            Some(100.0 * qual_stats.q30 as f64 / num_bases as f64),
-        )
+        let (mq, q20, q30) = qual_hist.summarize(path, phred_offset, num_bases)?;
+        (Some(mq), Some(q20), Some(q30))
     } else {
         (None, None, None)
     };
