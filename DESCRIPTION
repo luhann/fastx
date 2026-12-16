@@ -1,0 +1,29 @@
+Package: fastx
+Title: Streaming Summary Statistics for 'FASTA' and 'FASTQ' Files
+Version: 0.1.0
+Authors@R: c(
+    person("Luke", "Hannan", , "lukehannan@gmail.com", role = c("aut", "cre"),
+           comment = c(ORCID = "0000-0002-8217-843X")),
+    person("Authors of the dependency Rust crates", role = "ctb",
+           comment = "see inst/AUTHORS file for details")
+  )
+Description: Provides a library for calculating FASTA/FASTQ summary
+    statistics computed in a single streaming pass by a 'Rust' backend
+    built on the 'needletail' parser. Summary statistics include per-file
+    sequence counts, length distributions, assembly contiguity metrics
+    (N50, L50, N90, L90, auN), GC and N content, and read quality
+    summaries (mean Phred score, percentage of bases at or above Q20 and
+    Q30). Plain, 'gzip', 'bzip2', and 'xz'-compressed input is supported,
+    and files can be processed in parallel.
+License: MIT + file LICENSE
+URL: https://github.com/luhann/fastx
+BugReports: https://github.com/luhann/fastx/issues
+Depends: 
+    R (>= 4.2)
+Suggests: 
+    tinytest
+Config/rextendr/version: 0.5.0
+Config/roxygen2/version: 8.1.2
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+SystemRequirements: Cargo (Rust's package manager), rustc >= 1.85, xz
